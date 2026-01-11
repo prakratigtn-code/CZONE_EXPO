@@ -1,15 +1,19 @@
-// app/webview.js - With Fixed Permission Handling
+// app/webview.js - Fixed for expo-contacts
 import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
-  ActivityIndicator,
   StyleSheet,
   Platform,
   BackHandler,
   StatusBar,
   Alert,
-  PermissionsAndroid,
   Linking,
+  Modal,
+  FlatList,
+  Text,
+  TouchableOpacity,
+  TextInput,
+  ActivityIndicator,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -21,6 +25,11 @@ export default function WebViewScreen() {
   const webViewRef = useRef(null);
   const [loading, setLoading] = useState(true);
   const [canGoBack, setCanGoBack] = useState(false);
+  const [showContactPicker, setShowContactPicker] = useState(false);
+  const [contacts, setContacts] = useState([]);
+  const [filteredContacts, setFilteredContacts] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [loadingContacts, setLoadingContacts] = useState(false);
 
   // Handle Android back button
   useEffect(() => {
@@ -28,6 +37,10 @@ export default function WebViewScreen() {
       const backHandler = BackHandler.addEventListener(
         'hardwareBackPress',
         () => {
+          if (showContactPicker) {
+            setShowContactPicker(false);
+            return true;
+          }
           if (canGoBack && webViewRef.current) {
             webViewRef.current.goBack();
             return true;
@@ -37,294 +50,133 @@ export default function WebViewScreen() {
       );
       return () => backHandler.remove();
     }
-  }, [canGoBack]);
+  }, [canGoBack, showContactPicker]);
 
-  // Request contacts permission (Android) - IMPROVED VERSION
-  // const requestContactsPermission = async () => {
-  //   if (Platform.OS !== 'android') {
-  //     return true; // iOS handles permissions differently
-  //   }
-
-  //   try {
-  //     // Check if permission is already granted
-  //     const checkResult = await PermissionsAndroid.check(
-  //       PermissionsAndroid.PERMISSIONS.READ_CONTACTS
-  //     );
-
-  //     if (checkResult) {
-  //       console.log('[Native] ✅ Contacts permission already granted');
-  //       return true;
-  //     }
-
-  //     // Request permission
-  //     console.log('[Native] 📱 Requesting contacts permission...');
-  //     const granted = await PermissionsAndroid.request(
-  //       PermissionsAndroid.PERMISSIONS.READ_CONTACTS,
-  //       {
-  //         title: 'Contacts Permission',
-  //         message: 'This app needs access to your contacts to add customers.',
-  //         buttonPositive: 'Allow',
-  //         buttonNegative: 'Deny',
-  //       }
-  //     );
-
-  //     if (granted === PermissionsAndroid.RESULTS.GRANTED) {
-  //       console.log('[Native] ✅ Contacts permission granted');
-  //       return true;
-  //     } else if (granted === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
-  //       console.log('[Native] ⚠️ Permission permanently denied');
+  // Open contact picker - FIXED for expo-contacts
+  const openContactPicker = async () => {
+    try {
+      console.log('[Native] 📞 Opening contact picker...');
+      
+      // Request permission using expo-contacts
+      const { status } = await Contacts.requestPermissionsAsync();
+      
+      if (status !== 'granted') {
+        console.log('[Native] ❌ Permission denied');
+        Alert.alert(
+          'Permission Required',
+          'Please enable Contacts permission in Settings to use this feature.',
+          [
+            { text: 'Open Settings', onPress: () => Linking.openSettings() },
+            { text: 'Cancel', style: 'cancel' }
+          ]
+        );
         
-  //       // Show alert to open settings
-  //       Alert.alert(
-  //         'Permission Required',
-  //         'Contacts permission is required to select contacts. Please enable it in app settings.',
-  //         [
-  //           {
-  //             text: 'Open Settings',
-  //             onPress: () => {
-  //               Linking.openSettings();
-  //             }
-  //           },
-  //           {
-  //             text: 'Cancel',
-  //             style: 'cancel'
-  //           }
-  //         ]
-  //       );
-  //       return false;
-  //     } else {
-  //       console.log('[Native] ❌ Contacts permission denied');
-  //       return false;
-  //     }
-  //   } catch (err) {
-  //     console.error('[Native] Permission error:', err);
-  //     Alert.alert(
-  //       'Error',
-  //       'Failed to request contacts permission. Please try again.'
-  //     );
-  //     return false;
-  //   }
-  // };
+        webViewRef.current?.postMessage(JSON.stringify({
+          type: 'contact-picker-result',
+          success: false,
+          error: 'PERMISSION_DENIED'
+        }));
+        return;
+      }
 
-  // Request contacts permission (Expo version)
-const requestContactsPermission = async () => {
-  try {
-    const { status } = await Contacts.requestPermissionsAsync();
-    
-    if (status === 'granted') {
-      console.log('[Native] ✅ Contacts permission granted');
-      return true;
-    } else {
-      console.log('[Native] ❌ Contacts permission denied');
+      console.log('[Native] ✅ Permission granted, loading contacts...');
+      setLoadingContacts(true);
+
+      // Load contacts using expo-contacts API
+      const { data } = await Contacts.getContactsAsync({
+        fields: [
+          Contacts.Fields.Name,
+          Contacts.Fields.PhoneNumbers,
+        ],
+      });
+
+      if (data.length === 0) {
+        Alert.alert('No Contacts', 'No contacts found on your device.');
+        setLoadingContacts(false);
+        return;
+      }
+
+      // Format contacts
+      const validContacts = data
+        .filter(contact => contact.phoneNumbers && contact.phoneNumbers.length > 0)
+        .map(contact => ({
+          id: contact.id,
+          name: contact.name || 'Unknown',
+          phoneNumbers: contact.phoneNumbers.map(p => ({
+            number: p.number ? p.number.replace(/[^0-9+]/g, '') : '',
+            label: p.label || 'mobile'
+          }))
+        }))
+        .filter(contact => contact.phoneNumbers.some(p => p.number))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      console.log('[Native] ✅ Loaded', validContacts.length, 'contacts');
+      setContacts(validContacts);
+      setFilteredContacts(validContacts);
+      setShowContactPicker(true);
+      setLoadingContacts(false);
+
+    } catch (error) {
+      console.error('[Native] ❌ Failed to load contacts:', error);
+      setLoadingContacts(false);
+      
       Alert.alert(
-        'Permission Required',
-        'Contacts permission is required. Please enable it in app settings.',
-        [
-          {
-            text: 'Open Settings',
-            onPress: () => Linking.openSettings()
-          },
-          {
-            text: 'Cancel',
-            style: 'cancel'
-          }
-        ]
+        'Error',
+        'Failed to access contacts. Please try again.',
+        [{ text: 'OK' }]
       );
-      return false;
-    }
-  } catch (err) {
-    console.error('[Native] Permission error:', err);
-    return false;
-  }
-};
-
-  // Open contact picker - IMPROVED VERSION
-  // const openContactPicker = async () => {
-  //   try {
-  //     console.log('[Native] 📞 Opening contact picker...');
       
-  //     // Request permission first
-  //     const hasPermission = await requestContactsPermission();
-      
-  //     if (!hasPermission) {
-  //       console.log('[Native] ❌ No permission, sending error to web');
-  //       webViewRef.current?.postMessage(JSON.stringify({
-  //         type: 'contact-picker-result',
-  //         success: false,
-  //         error: 'Permission denied',
-  //         message: 'Please grant contacts permission in app settings to use this feature.'
-  //       }));
-  //       return;
-  //     }
-
-  //     console.log('[Native] ✅ Permission granted, opening picker...');
-
-  //     // Open contact picker
-  //     Contacts.openContactPicker((err, contact) => {
-  //       if (err) {
-  //         console.error('[Native] ❌ Contact picker error:', err);
-          
-  //         // Check if it's a permission error
-  //         if (err.message && err.message.includes('permission')) {
-  //           Alert.alert(
-  //             'Permission Required',
-  //             'Please enable contacts permission in your phone settings.',
-  //             [
-  //               {
-  //                 text: 'Open Settings',
-  //                 onPress: () => Linking.openSettings()
-  //               },
-  //               {
-  //                 text: 'Cancel',
-  //                 style: 'cancel'
-  //               }
-  //             ]
-  //           );
-  //         }
-          
-  //         webViewRef.current?.postMessage(JSON.stringify({
-  //           type: 'contact-picker-result',
-  //           success: false,
-  //           error: err.message || 'Failed to pick contact',
-  //           message: 'Could not access contacts. Please check app permissions.'
-  //         }));
-  //         return;
-  //       }
-
-  //       if (!contact) {
-  //         console.log('[Native] ℹ️ No contact selected');
-  //         webViewRef.current?.postMessage(JSON.stringify({
-  //           type: 'contact-picker-result',
-  //           success: false,
-  //           error: 'No contact selected',
-  //           message: 'No contact was selected.'
-  //         }));
-  //         return;
-  //       }
-
-  //       // Extract contact information
-  //       const firstName = contact.givenName || '';
-  //       const lastName = contact.familyName || '';
-  //       const fullName = `${firstName} ${lastName}`.trim() || contact.displayName || 'Unknown';
-        
-  //       // Get phone number
-  //       const phoneNumber = contact.phoneNumbers && contact.phoneNumbers.length > 0
-  //         ? contact.phoneNumbers[0].number.replace(/[^0-9+]/g, '')
-  //         : '';
-
-  //       console.log('[Native] ✅ Contact selected:', fullName, phoneNumber);
-
-  //       // Send contact data back to WebView
-  //       webViewRef.current?.postMessage(JSON.stringify({
-  //         type: 'contact-picker-result',
-  //         success: true,
-  //         contact: {
-  //           name: fullName,
-  //           firstName: firstName,
-  //           lastName: lastName,
-  //           phone: phoneNumber
-  //         }
-  //       }));
-  //     });
-  //   } catch (error) {
-  //     console.error('[Native] ❌ Contact picker failed:', error);
-      
-  //     Alert.alert(
-  //       'Error',
-  //       'Failed to open contact picker. Please try again or add the contact manually.',
-  //       [{ text: 'OK' }]
-  //     );
-      
-  //     webViewRef.current?.postMessage(JSON.stringify({
-  //       type: 'contact-picker-result',
-  //       success: false,
-  //       error: error.message,
-  //       message: 'Could not access contacts. Please try adding manually.'
-  //     }));
-  //   }
-  // };
-
-  // Open contact picker (Expo version)
-const openContactPicker = async () => {
-  try {
-    console.log('[Native] 📞 Opening contact picker...');
-    
-    // Request permission first
-    const hasPermission = await requestContactsPermission();
-    
-    if (!hasPermission) {
       webViewRef.current?.postMessage(JSON.stringify({
         type: 'contact-picker-result',
         success: false,
-        error: 'Permission denied',
-        message: 'Please grant contacts permission in app settings.'
+        error: 'LOAD_FAILED',
+        message: error.message
       }));
-      return;
     }
+  };
 
-    // Get contacts using Expo API
-    const { data } = await Contacts.getContactsAsync({
-      fields: [Contacts.Fields.Name, Contacts.Fields.PhoneNumbers],
-      pageSize: 1,
-    });
-
-    if (!data || data.length === 0) {
-      webViewRef.current?.postMessage(JSON.stringify({
-        type: 'contact-picker-result',
-        success: false,
-        error: 'No contact selected',
-        message: 'No contact was selected.'
-      }));
-      return;
-    }
-
-    const contact = data[0];
-    const firstName = contact.firstName || '';
-    const lastName = contact.lastName || '';
-    const fullName = contact.name || `${firstName} ${lastName}`.trim() || 'Unknown';
+  // Handle contact selection
+  const handleContactSelect = (contact, phoneNumber) => {
+    console.log('[Native] ✅ Contact selected:', contact.name, phoneNumber);
     
-    // Get phone number
-    const phoneNumber = contact.phoneNumbers && contact.phoneNumbers.length > 0
-      ? contact.phoneNumbers[0].number.replace(/[^0-9+]/g, '')
-      : '';
-
-    console.log('[Native] ✅ Contact selected:', fullName, phoneNumber);
-
-    // Send contact data back to WebView
+    setShowContactPicker(false);
+    setSearchQuery('');
+    
     webViewRef.current?.postMessage(JSON.stringify({
       type: 'contact-picker-result',
       success: true,
       contact: {
-        name: fullName,
-        firstName: firstName,
-        lastName: lastName,
+        name: contact.name,
         phone: phoneNumber
       }
     }));
-  } catch (error) {
-    console.error('[Native] ❌ Contact picker failed:', error);
-    
-    webViewRef.current?.postMessage(JSON.stringify({
-      type: 'contact-picker-result',
-      success: false,
-      error: error.message,
-      message: 'Could not access contacts. Please try adding manually.'
-    }));
-  }
-};
+  };
 
-  // FIXED: Run only once per page load
+  // Search contacts
+  const handleSearch = (query) => {
+    setSearchQuery(query);
+    if (query.trim() === '') {
+      setFilteredContacts(contacts);
+    } else {
+      const filtered = contacts.filter(contact =>
+        contact.name.toLowerCase().includes(query.toLowerCase()) ||
+        contact.phoneNumbers.some(p => p.number.includes(query))
+      );
+      setFilteredContacts(filtered);
+    }
+  };
+
+  // Injected JavaScript
   const injectedJavaScript = `
     (function() {
-      // Prevent multiple executions
       if (window.__mobileWrapperInitialized) {
         return true;
       }
       window.__mobileWrapperInitialized = true;
       
-      console.log('[Mobile] Initializing...');
+      console.log('[Mobile] 🚀 Initializing...');
       
-      // Mobile viewport - FIXED for better input handling
+      // Setup viewport
       function setupViewport() {
         let meta = document.querySelector('meta[name="viewport"]');
         if (!meta) {
@@ -332,10 +184,10 @@ const openContactPicker = async () => {
           meta.name = 'viewport';
           document.head.appendChild(meta);
         }
-        meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes';
+        meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
       }
 
-      // Mobile CSS - FIXED for input fields
+      // Mobile styles
       function injectStyles() {
         if (document.getElementById('mobile-styles')) return;
         
@@ -347,29 +199,21 @@ const openContactPicker = async () => {
             padding: 0 !important;
             width: 100% !important;
             overflow-x: hidden !important;
-            -webkit-user-select: text !important;
-            user-select: text !important;
+            -webkit-text-size-adjust: 100% !important;
           }
+          
           input, select, textarea, button {
             font-size: 16px !important;
-            -webkit-user-select: text !important;
-            user-select: text !important;
-            pointer-events: auto !important;
-            touch-action: manipulation !important;
-            -webkit-tap-highlight-color: rgba(0,0,0,0.1) !important;
           }
-          input:focus, textarea:focus, select:focus {
-            outline: 2px solid #007AFF !important;
-          }
+          
           * {
-            -webkit-tap-highlight-color: rgba(0,0,0,0.1) !important;
+            -webkit-tap-highlight-color: transparent !important;
           }
         \`;
         document.head.appendChild(style);
       }
 
-      // ========== CONTACT PICKER BRIDGE ==========
-      // Override navigator.contacts for WebView
+      // Contact picker bridge
       if (!window.navigator.contacts) {
         window.navigator.contacts = {};
       }
@@ -378,123 +222,34 @@ const openContactPicker = async () => {
         return new Promise((resolve, reject) => {
           console.log('[Mobile] 📞 Contact picker requested');
           
-          // Store promise callbacks globally
-          window.__contactPickerResolve = resolve;
-          window.__contactPickerReject = reject;
+          window.__handleContactPickerResult = function(result) {
+            if (result.success && result.contact) {
+              resolve([{
+                name: [result.contact.name || ''],
+                tel: [result.contact.phone || '']
+              }]);
+            } else {
+              reject(new Error(result.error || 'Contact picker cancelled'));
+            }
+            delete window.__handleContactPickerResult;
+          };
           
-          // Request contact picker from native
           try {
             window.ReactNativeWebView.postMessage(JSON.stringify({
               type: 'open-contact-picker'
             }));
           } catch (e) {
-            console.error('[Mobile] Failed to request contact picker:', e);
+            console.error('[Mobile] ❌ Failed to request contact picker:', e);
             reject(new Error('Contact picker not available'));
+            delete window.__handleContactPickerResult;
           }
         });
       };
-      // ==========================================
 
-      // Intercept fetch API
-      const originalFetch = window.fetch;
-      window.fetch = function(...args) {
-        const [url, options] = args;
-        
-        try {
-          window.ReactNativeWebView.postMessage(JSON.stringify({
-            type: 'api-call',
-            url: url.toString(),
-            method: options?.method || 'GET',
-            hasAuth: !!(options?.headers?.Authorization || options?.headers?.authorization)
-          }));
-        } catch (e) {}
-        
-        return originalFetch.apply(this, args)
-          .then(response => {
-            try {
-              window.ReactNativeWebView.postMessage(JSON.stringify({
-                type: 'api-response',
-                url: url.toString(),
-                status: response.status,
-                ok: response.ok
-              }));
-            } catch (e) {}
-            return response;
-          })
-          .catch(error => {
-            try {
-              window.ReactNativeWebView.postMessage(JSON.stringify({
-                type: 'api-error',
-                url: url.toString(),
-                error: error.message
-              }));
-            } catch (e) {}
-            throw error;
-          });
-      };
-
-      // Monitor localStorage
-      const originalSetItem = localStorage.setItem;
-      localStorage.setItem = function(key, value) {
-        originalSetItem.apply(this, arguments);
-        
-        if (key === 'token') {
-          try {
-            window.ReactNativeWebView.postMessage(JSON.stringify({
-              type: 'token-saved',
-              hasToken: true,
-              tokenLength: value ? value.length : 0
-            }));
-          } catch (e) {}
-        }
-      };
-
-      const originalRemoveItem = localStorage.removeItem;
-      localStorage.removeItem = function(key) {
-        originalRemoveItem.apply(this, arguments);
-        
-        if (key === 'token') {
-          try {
-            window.ReactNativeWebView.postMessage(JSON.stringify({
-              type: 'token-removed',
-              hasToken: false
-            }));
-          } catch (e) {}
-        }
-      };
-
-      // Send auth status once
-      function sendAuthStatus() {
-        try {
-          const token = localStorage.getItem('token');
-          const path = window.location.pathname;
-          
-          window.ReactNativeWebView.postMessage(JSON.stringify({
-            type: 'auth-status',
-            hasToken: !!token,
-            path: path,
-            tokenLength: token ? token.length : 0
-          }));
-        } catch (e) {
-          console.error('[Mobile] Auth check error:', e);
-        }
-      }
-
-      // Initialize
       setupViewport();
       injectStyles();
       
-      // Send auth status after page loads
-      if (document.readyState === 'complete') {
-        setTimeout(sendAuthStatus, 500);
-      } else {
-        window.addEventListener('load', () => {
-          setTimeout(sendAuthStatus, 500);
-        });
-      }
-
-      console.log('[Mobile] Initialized ✓');
-      console.log('[Mobile] 📞 Contact picker bridge ready');
+      console.log('[Mobile] ✅ Initialized');
     })();
     true;
   `;
@@ -504,66 +259,9 @@ const openContactPicker = async () => {
     try {
       const data = JSON.parse(event.nativeEvent.data);
       
-      switch(data.type) {
-        case 'open-contact-picker':
-          console.log('[Native] 📞 Opening contact picker...');
-          openContactPicker();
-          break;
-
-        case 'api-call':
-          console.log('[Native] 🔵 API Call:', data.method, data.url);
-          console.log('[Native]    Auth:', data.hasAuth ? '✓ Present' : '✗ Missing');
-          break;
-          
-        case 'api-response':
-          const emoji = data.ok ? '🟢' : '🔴';
-          console.log(`[Native] ${emoji} Response:`, data.status, data.url);
-          break;
-          
-        case 'api-error':
-          console.error('[Native] ❌ API Error:', data.error);
-          console.error('[Native]    URL:', data.url);
-          break;
-        
-        case 'token-saved':
-          console.log('[Native] ✅ TOKEN SAVED! Length:', data.tokenLength);
-          console.log('[Native] 🎉 User logged in successfully');
-          break;
-          
-        case 'token-removed':
-          console.log('[Native] 🚪 Token removed - User logged out');
-          break;
-          
-        case 'auth-status':
-          const status = data.hasToken ? '✅ YES' : '❌ NO';
-          console.log('[Native] 📊 Has Token:', status);
-          console.log('[Native]    Path:', data.path);
-          if (data.hasToken) {
-            console.log('[Native]    Token Length:', data.tokenLength);
-          }
-          
-          // Only alert if on home without token after delay
-          if (data.path.includes('/home') && !data.hasToken) {
-            setTimeout(() => {
-              Alert.alert(
-                'Session Expired',
-                'Please login again',
-                [{ 
-                  text: 'OK', 
-                  onPress: () => {
-                    webViewRef.current?.injectJavaScript(`
-                      window.location.href = '/login';
-                      true;
-                    `);
-                  }
-                }]
-              );
-            }, 2000);
-          }
-          break;
-          
-        default:
-          console.log('[Native] 📨 Message:', data.type);
+      if (data.type === 'open-contact-picker') {
+        console.log('[Native] 📞 Contact picker requested from web');
+        openContactPicker();
       }
     } catch (err) {
       // Ignore parse errors
@@ -585,9 +283,30 @@ const openContactPicker = async () => {
   };
 
   const onNavigationStateChange = (navState) => {
-    console.log('[Native] 📍 Navigation:', navState.url);
     setCanGoBack(navState.canGoBack);
   };
+
+  const onLoadEnd = () => {
+    console.log('[Native] ✅ Page loaded');
+    setLoading(false);
+  };
+
+  // Render contact item
+  const renderContactItem = ({ item }) => (
+    <View style={styles.contactItem}>
+      <Text style={styles.contactName}>{item.name}</Text>
+      {item.phoneNumbers.map((phone, index) => (
+        <TouchableOpacity
+          key={index}
+          style={styles.phoneButton}
+          onPress={() => handleContactSelect(item, phone.number)}
+        >
+          <Text style={styles.phoneNumber}>{phone.number}</Text>
+          {phone.label && <Text style={styles.phoneLabel}>{phone.label}</Text>}
+        </TouchableOpacity>
+      ))}
+    </View>
+  );
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
@@ -597,50 +316,78 @@ const openContactPicker = async () => {
         ref={webViewRef}
         source={{ uri: APP_URL }}
         
-        // JavaScript
         javaScriptEnabled={true}
         injectedJavaScript={injectedJavaScript}
         onMessage={onMessage}
         
-        // Storage
         domStorageEnabled={true}
         sharedCookiesEnabled={true}
         thirdPartyCookiesEnabled={true}
         cacheEnabled={true}
         
-        // Performance
         androidHardwareAccelerationDisabled={false}
         
-        // Mobile
-        scalesPageToFit={true}
+        scalesPageToFit={false}
         showsHorizontalScrollIndicator={false}
         showsVerticalScrollIndicator={false}
         keyboardDisplayRequiresUserAction={false}
         
-        // Media
         allowsInlineMediaPlayback={true}
         
-        // Security
         originWhitelist={['https://*', 'http://*']}
         
-        // Events
-        onLoadStart={() => {
-          console.log('[Native] ⏳ Loading started...');
-          setLoading(true);
-        }}
-        onLoadEnd={() => {
-          console.log('[Native] ✅ Loading complete');
-          setLoading(false);
-        }}
+        onLoadStart={() => setLoading(true)}
+        onLoadEnd={onLoadEnd}
         onNavigationStateChange={onNavigationStateChange}
         onError={onError}
-        onHttpError={(syntheticEvent) => {
-          const { nativeEvent } = syntheticEvent;
-          console.error('[Native] ⚠️ HTTP Error:', nativeEvent.statusCode);
-        }}
         
         style={styles.webview}
       />
+
+      {/* Loading indicator for contacts */}
+      {loadingContacts && (
+        <View style={styles.loadingOverlay}>
+          <ActivityIndicator size="large" color="#0066cc" />
+          <Text style={styles.loadingText}>Loading contacts...</Text>
+        </View>
+      )}
+
+      {/* Contact Picker Modal */}
+      <Modal
+        visible={showContactPicker}
+        animationType="slide"
+        onRequestClose={() => setShowContactPicker(false)}
+      >
+        <SafeAreaView style={styles.modalContainer}>
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle}>Select Contact</Text>
+            <TouchableOpacity
+              onPress={() => setShowContactPicker(false)}
+              style={styles.closeButton}
+            >
+              <Text style={styles.closeButtonText}>✕</Text>
+            </TouchableOpacity>
+          </View>
+
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Search contacts..."
+            value={searchQuery}
+            onChangeText={handleSearch}
+            autoCorrect={false}
+          />
+
+          <FlatList
+            data={filteredContacts}
+            keyExtractor={(item) => item.id}
+            renderItem={renderContactItem}
+            style={styles.contactList}
+            ListEmptyComponent={
+              <Text style={styles.emptyText}>No contacts found</Text>
+            }
+          />
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -652,5 +399,91 @@ const styles = StyleSheet.create({
   },
   webview: {
     flex: 1,
+  },
+  loadingOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(255, 255, 255, 0.9)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 1000,
+  },
+  loadingText: {
+    marginTop: 16,
+    fontSize: 16,
+    color: '#666',
+  },
+  modalContainer: {
+    flex: 1,
+    backgroundColor: '#ffffff',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e0e0e0',
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: 'bold',
+    color: '#000',
+  },
+  closeButton: {
+    padding: 8,
+  },
+  closeButtonText: {
+    fontSize: 24,
+    color: '#666',
+  },
+  searchInput: {
+    margin: 16,
+    padding: 12,
+    backgroundColor: '#f5f5f5',
+    borderRadius: 8,
+    fontSize: 16,
+  },
+  contactList: {
+    flex: 1,
+  },
+  contactItem: {
+    padding: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f0f0f0',
+  },
+  contactName: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#000',
+    marginBottom: 8,
+  },
+  phoneButton: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    backgroundColor: '#f8f8f8',
+    borderRadius: 6,
+    marginTop: 4,
+  },
+  phoneNumber: {
+    fontSize: 15,
+    color: '#0066cc',
+  },
+  phoneLabel: {
+    fontSize: 12,
+    color: '#666',
+    textTransform: 'capitalize',
+  },
+  emptyText: {
+    textAlign: 'center',
+    padding: 32,
+    fontSize: 16,
+    color: '#999',
   },
 });
